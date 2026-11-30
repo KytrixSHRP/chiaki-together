@@ -26,6 +26,8 @@ set(SOURCE_FILES
 	src/discoverymanager.cpp
 	include/streamsession.h
 	src/streamsession.cpp
+	include/streamrelay.h
+	src/streamrelay.cpp
 	include/sessionlog.h
 	src/sessionlog.cpp
 	include/settings.h
@@ -99,6 +101,8 @@ target_link_libraries(placebo-libav-impl PkgConfig::LIBPLACEBO FFMPEG::avcodec F
 target_link_libraries(chiaki PkgConfig::LIBPLACEBO placebo-libav-impl)
 
 target_link_libraries(chiaki chiaki-lib)
+# The spectator relay muxes MPEG-TS and opens SRT outputs
+target_link_libraries(chiaki FFMPEG::avformat FFMPEG::avcodec FFMPEG::avutil)
 if(CHIAKI_ENABLE_CLI)
 	add_definitions(-DCHIAKI_ENABLE_CLI)
 	target_link_libraries(chiaki chiaki-cli-lib)

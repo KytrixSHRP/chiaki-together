@@ -358,6 +358,7 @@ static void SessionSetsuCb(SetsuEvent *event, void *user);
 static void SessionSDeckCb(SDeckEvent *event, void *user);
 #endif
 static void FfmpegFrameCb(ChiakiFfmpegDecoder *decoder, void *user);
+static bool RelayVideoSampleCb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);
 
 StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObject *parent)
 	: QObject(parent),
@@ -582,7 +583,20 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	else
 	{
 #endif
-		chiaki_session_set_video_sample_cb(&session, chiaki_ffmpeg_decoder_video_sample_cb, ffmpeg_decoder);
+		StreamRelay::Config relay_config;
+		if(StreamRelay::ConfigFromEnv(&relay_config))
+		{
+			// Spectator relay (off unless CHIAKI_RELAY_URL or CHIAKI_RELAY_STATS is set).
+			// Request the keyframe directly: RequestIDR() would also make the local decoder
+			// wait for it, which would freeze the player's picture.
+			relay = new StreamRelay(relay_config,
+					chiaki_target_is_ps5(connect_info.target) ? chiaki_connect_info.video_profile.codec : CHIAKI_CODEC_H264,
+					chiaki_connect_info.video_profile.max_fps, GetChiakiLog(),
+					[this]() { chiaki_session_request_idr(&session); });
+			chiaki_session_set_video_sample_cb(&session, RelayVideoSampleCb, this);
+		}
+		else
+			chiaki_session_set_video_sample_cb(&session, chiaki_ffmpeg_decoder_video_sample_cb, ffmpeg_decoder);
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	}
 #endif
@@ -736,6 +750,9 @@ StreamSession::~StreamSession()
 	// This prevents crashes from log callbacks during shutdown
 	log.PrepareShutdown();
 
+	// Stop the relay worker first; until the session is joined, Push() only drops frames
+	if(relay)
+		relay->Stop();
 	if(session_started)
 	{
 		// Quitting the app while streaming (Cmd-Q, for one) deletes the session without Stop()
@@ -743,6 +760,8 @@ StreamSession::~StreamSession()
 		chiaki_session_stop(&session);
 		chiaki_session_join(&session);
 	}
+	delete relay;
+	relay = nullptr;
 	chiaki_session_fini(&session);
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
@@ -2843,6 +2862,13 @@ class StreamSessionPrivate
 
 		static void PushAudioFrame(StreamSession *session, int16_t *buf, size_t samples_count)	{ session->PushAudioFrame(buf, samples_count); }
 		static void PushHapticsFrame(StreamSession *session, uint8_t *buf, size_t buf_size)	{ session->PushHapticsFrame(buf, buf_size); }
+		static bool RelayVideoSample(StreamSession *session, uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered)
+		{
+			// The player's decoder always goes first; the relay only copies afterwards
+			bool ok = chiaki_ffmpeg_decoder_video_sample_cb(buf, buf_size, frames_lost, frame_recovered, session->ffmpeg_decoder);
+			session->relay->Push(buf, buf_size, frames_lost);
+			return ok;
+		}
 #ifdef Q_OS_MACOS
 		static void SetMicAuthorization(StreamSession *session, Authorization authorization)                 { session->SetMicAuthorization(authorization); }
 #endif
@@ -2881,6 +2907,12 @@ static void HapticsFrameCb(uint8_t *buf, size_t buf_size, void *user)
 {
 	auto session = reinterpret_cast<StreamSession *>(user);
 	StreamSessionPrivate::PushHapticsFrame(session, buf, buf_size);
+}
+
+static bool RelayVideoSampleCb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
+{
+	auto session = reinterpret_cast<StreamSession *>(user);
+	return StreamSessionPrivate::RelayVideoSample(session, buf, buf_size, frames_lost, frame_recovered);
 }
 
 static void CantDisplayCb(void *user, bool cant_display)
