@@ -359,6 +359,8 @@ static void SessionSDeckCb(SDeckEvent *event, void *user);
 #endif
 static void FfmpegFrameCb(ChiakiFfmpegDecoder *decoder, void *user);
 static bool RelayVideoSampleCb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);
+static void RelayAudioHeaderCb(ChiakiAudioHeader *header, void *user);
+static void RelayAudioFrameCb(uint8_t *buf, size_t buf_size, void *user);
 
 StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObject *parent)
 	: QObject(parent),
@@ -556,9 +558,28 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	display_sink.user = this;
 	display_sink.cantdisplay_cb = CantDisplayCb;
 	chiaki_session_ctrl_set_display_sink(&session, &display_sink);
+	StreamRelay::Config relay_config;
+	if(ffmpeg_decoder && StreamRelay::ConfigFromEnv(&relay_config))
+	{
+		// Spectator relay (off unless CHIAKI_RELAY_URL or CHIAKI_RELAY_STATS is set).
+		// Request the keyframe directly: RequestIDR() would also make the local decoder
+		// wait for it, which would freeze the player's picture.
+		relay = std::make_unique<StreamRelay>(relay_config,
+				chiaki_target_is_ps5(connect_info.target) ? chiaki_connect_info.video_profile.codec : CHIAKI_CODEC_H264,
+				chiaki_connect_info.video_profile.max_fps, GetChiakiLog(),
+				[this]() { chiaki_session_request_idr(&session); });
+	}
 	chiaki_opus_decoder_set_cb(&opus_decoder, AudioSettingsCb, AudioFrameCb, this);
 	ChiakiAudioSink audio_sink;
 	chiaki_opus_decoder_get_sink(&opus_decoder, &audio_sink);
+	if(relay)
+	{
+		// The player's Opus decoder still gets every packet first; the relay copies afterwards
+		relay_audio_inner = audio_sink;
+		audio_sink.user = this;
+		audio_sink.header_cb = RelayAudioHeaderCb;
+		audio_sink.frame_cb = RelayAudioFrameCb;
+	}
 	chiaki_session_set_audio_sink(&session, &audio_sink);
 	ChiakiAudioHeader audio_header;
 	chiaki_audio_header_set(&audio_header, 2, 16, MICROPHONE_SAMPLES * 100, MICROPHONE_SAMPLES);
@@ -583,18 +604,8 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	else
 	{
 #endif
-		StreamRelay::Config relay_config;
-		if(StreamRelay::ConfigFromEnv(&relay_config))
-		{
-			// Spectator relay (off unless CHIAKI_RELAY_URL or CHIAKI_RELAY_STATS is set).
-			// Request the keyframe directly: RequestIDR() would also make the local decoder
-			// wait for it, which would freeze the player's picture.
-			relay = new StreamRelay(relay_config,
-					chiaki_target_is_ps5(connect_info.target) ? chiaki_connect_info.video_profile.codec : CHIAKI_CODEC_H264,
-					chiaki_connect_info.video_profile.max_fps, GetChiakiLog(),
-					[this]() { chiaki_session_request_idr(&session); });
+		if(relay)
 			chiaki_session_set_video_sample_cb(&session, RelayVideoSampleCb, this);
-		}
 		else
 			chiaki_session_set_video_sample_cb(&session, chiaki_ffmpeg_decoder_video_sample_cb, ffmpeg_decoder);
 #if CHIAKI_LIB_ENABLE_PI_DECODER
@@ -760,8 +771,7 @@ StreamSession::~StreamSession()
 		chiaki_session_stop(&session);
 		chiaki_session_join(&session);
 	}
-	delete relay;
-	relay = nullptr;
+	relay.reset();
 	chiaki_session_fini(&session);
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
@@ -2869,6 +2879,16 @@ class StreamSessionPrivate
 			session->relay->Push(buf, buf_size, frames_lost);
 			return ok;
 		}
+		static void RelayAudioHeader(StreamSession *session, ChiakiAudioHeader *header)
+		{
+			session->relay_audio_inner.header_cb(header, session->relay_audio_inner.user);
+			session->relay->SetAudioHeader(header->channels, header->rate, header->frame_size);
+		}
+		static void RelayAudioFrame(StreamSession *session, uint8_t *buf, size_t buf_size)
+		{
+			session->relay_audio_inner.frame_cb(buf, buf_size, session->relay_audio_inner.user);
+			session->relay->PushAudio(buf, buf_size);
+		}
 #ifdef Q_OS_MACOS
 		static void SetMicAuthorization(StreamSession *session, Authorization authorization)                 { session->SetMicAuthorization(authorization); }
 #endif
@@ -2907,6 +2927,16 @@ static void HapticsFrameCb(uint8_t *buf, size_t buf_size, void *user)
 {
 	auto session = reinterpret_cast<StreamSession *>(user);
 	StreamSessionPrivate::PushHapticsFrame(session, buf, buf_size);
+}
+
+static void RelayAudioHeaderCb(ChiakiAudioHeader *header, void *user)
+{
+	StreamSessionPrivate::RelayAudioHeader(reinterpret_cast<StreamSession *>(user), header);
+}
+
+static void RelayAudioFrameCb(uint8_t *buf, size_t buf_size, void *user)
+{
+	StreamSessionPrivate::RelayAudioFrame(reinterpret_cast<StreamSession *>(user), buf, buf_size);
 }
 
 static bool RelayVideoSampleCb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)

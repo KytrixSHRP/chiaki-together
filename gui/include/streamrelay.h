@@ -31,6 +31,9 @@
  *   CHIAKI_RELAY_QUEUE            frames the relay may hold before dropping (default 120)
  *   CHIAKI_RELAY_MAXBW_MBPS       SRT send cap in Mbit/s, added to srt:// URLs that lack maxbw
  *                                 (default 0 = no cap; useful when pushing to a remote VPS)
+ *   CHIAKI_RELAY_AUDIO=0          send video only (default 1: the PS5's Opus audio goes along)
+ *   CHIAKI_RELAY_AUDIO_OFFSET_MS  how much earlier audio is stamped than it reaches the relay,
+ *                                 to undo chiaki's audio jitter buffer (default 30)
  *
  * The one rule: the player's own stream comes first.
  * - Push() runs on the network thread and only copies the frame into a bounded queue.
@@ -55,6 +58,8 @@ class StreamRelay
 			int idr_port = 9998;
 			size_t queue_frames = 120;
 			int maxbw_mbps = 0;
+			bool audio = true;
+			int audio_offset_ms = 30;
 		};
 
 		/** Reads the environment. Returns false if the relay should stay off. */
@@ -70,6 +75,12 @@ class StreamRelay
 		/** Called from the video sample callback (network thread). Never blocks on I/O. */
 		void Push(const uint8_t *buf, size_t buf_size, int32_t frames_lost);
 
+		/** Called from the audio sink (network thread) with one Opus packet; NULL = lost packet. */
+		void PushAudio(const uint8_t *buf, size_t buf_size);
+
+		/** Called when the PS5 announces its audio format. */
+		void SetAudioHeader(unsigned int channels, unsigned int rate, unsigned int frame_size);
+
 		/** Stops the worker. After this, Push() only drops. Safe to call more than once. */
 		void Stop();
 
@@ -77,14 +88,16 @@ class StreamRelay
 		struct Frame
 		{
 			std::vector<uint8_t> data;
-			int64_t time_us;
-			bool keyframe;
+			int64_t time_us = 0;
+			bool keyframe = false;
+			bool audio = false;
 		};
 
 		void WorkerLoop();
 		bool OpenOutput();
 		void CloseOutput();
 		bool WriteFrame(const Frame &frame);
+		bool WriteAudio(const Frame &frame);
 		bool MaybeRequestIdr(int64_t now_us, int64_t host_loss_last_us);
 		bool PollIdrSocket();
 		void OpenIdrSocket();
@@ -124,6 +137,12 @@ class StreamRelay
 		std::atomic<bool> interrupt{false};
 		struct AVFormatContext *fmt = nullptr;
 		struct AVStream *video_stream = nullptr;
+		struct AVStream *audio_stream = nullptr;
+		int64_t audio_next_pts = -1;
+		int64_t audio_last_pts = -1;
+		std::atomic<unsigned int> audio_channels{2};
+		std::atomic<unsigned int> audio_rate{48000};
+		std::atomic<unsigned int> audio_frame_size{480};
 		bool header_written = false;
 		int64_t first_frame_us = -1;
 		int64_t last_pts = -1;

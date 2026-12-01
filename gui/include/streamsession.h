@@ -33,6 +33,8 @@
 #include "settings.h"
 #include "streamrelay.h"
 
+#include <memory>
+
 #include <QObject>
 #include <QImage>
 #include <QMouseEvent>
@@ -245,7 +247,9 @@ class StreamSession : public QObject
 		bool session_started;
 
 		ChiakiFfmpegDecoder *ffmpeg_decoder;
-		StreamRelay *relay = nullptr;
+		// unique_ptr: if the constructor throws later, the relay's worker is still stopped
+		std::unique_ptr<StreamRelay> relay;
+		ChiakiAudioSink relay_audio_inner = {};
 		void TriggerFfmpegFrameAvailable();
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 		ChiakiPiDecoder *pi_decoder;

@@ -14,7 +14,9 @@
 #endif
 
 extern "C" {
+#include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/mathematics.h>
 }
 
@@ -151,6 +153,8 @@ bool StreamRelay::ConfigFromEnv(Config *config)
 	int queue = EnvInt("CHIAKI_RELAY_QUEUE", 120);
 	config->queue_frames = queue < 10 ? 10 : (size_t)queue;
 	config->maxbw_mbps = EnvInt("CHIAKI_RELAY_MAXBW_MBPS", 0);
+	config->audio = EnvInt("CHIAKI_RELAY_AUDIO", 1) != 0;
+	config->audio_offset_ms = EnvInt("CHIAKI_RELAY_AUDIO_OFFSET_MS", 30);
 	return !config->url.empty() || config->stats_only;
 }
 
@@ -277,6 +281,44 @@ void StreamRelay::Push(const uint8_t *buf, size_t buf_size, int32_t frames_lost)
 	cond.notify_one();
 }
 
+void StreamRelay::SetAudioHeader(unsigned int channels, unsigned int rate, unsigned int frame_size)
+{
+	if(channels)
+		audio_channels = channels;
+	if(rate)
+		audio_rate = rate;
+	if(frame_size)
+		audio_frame_size = frame_size;
+	if(config.audio && !config.stats_only && (channels != 2 || rate != 48000))
+		CHIAKI_LOGW(log, "Relay: PS5 audio is %u ch / %u Hz; spectators' stream is set up for 2 ch / 48000 Hz",
+				channels, rate);
+}
+
+void StreamRelay::PushAudio(const uint8_t *buf, size_t buf_size)
+{
+	// A NULL buffer is a lost packet (the player's decoder conceals it); spectators just skip it,
+	// and the next packet's timestamp is re-anchored to the clock if the gap grew too large.
+	if(!config.audio || config.stats_only || !buf || !buf_size)
+		return;
+	if(!output_ready.load(std::memory_order_relaxed))
+		return;
+	Frame frame;
+	frame.data.assign(buf, buf + buf_size);
+	frame.time_us = NowUs();
+	frame.audio = true;
+
+	std::deque<Frame> trash; // declared before the lock: destroyed after it is released
+	std::lock_guard<std::mutex> lock(mutex);
+	// Audio waits for video: nothing goes out until the stream restarts on a keyframe
+	if(stop || resync || frame.time_us < paused_until_us)
+		return;
+	// Audio is tiny; only cap it so a stalled output cannot grow the queue without bound
+	if(queue.size() >= config.queue_frames * 3)
+		return;
+	queue.push_back(std::move(frame));
+	cond.notify_one();
+}
+
 void StreamRelay::WorkerLoop()
 {
 	OpenIdrSocket();
@@ -300,7 +342,7 @@ void StreamRelay::WorkerLoop()
 				frame = std::move(queue.front());
 				queue.pop_front();
 				have_frame = true;
-				if(frame.keyframe)
+				if(frame.keyframe && !frame.audio)
 					ps = param_sets;
 			}
 			if(want_idr)
@@ -351,10 +393,10 @@ void StreamRelay::WorkerLoop()
 
 		if(have_frame && fmt)
 		{
-			if(frame.keyframe && !ps.empty()
+			if(!frame.audio && frame.keyframe && !ps.empty()
 					&& !ContainsParamSets(frame.data.data(), frame.data.size(), chiaki_codec_is_h265(codec)))
 				frame.data.insert(frame.data.begin(), ps.begin(), ps.end());
-			if(!WriteFrame(frame))
+			if(!(frame.audio ? WriteAudio(frame) : WriteFrame(frame)))
 			{
 				CloseOutput();
 				output_ready = false;
@@ -411,6 +453,33 @@ bool StreamRelay::OpenOutput()
 	video_stream->time_base = AVRational{ 1, 90000 };
 	video_stream->avg_frame_rate = AVRational{ (int)fps, 1 };
 
+	if(config.audio)
+	{
+		// The PS5's Opus packets go out as they are. Declared as 2 ch / 48 kHz, the PS5 default.
+		audio_stream = avformat_new_stream(fmt, nullptr);
+		if(!audio_stream)
+		{
+			CloseOutput();
+			return false;
+		}
+		AVCodecParameters *par = audio_stream->codecpar;
+		par->codec_type = AVMEDIA_TYPE_AUDIO;
+		par->codec_id = AV_CODEC_ID_OPUS;
+		par->sample_rate = 48000;
+		av_channel_layout_default(&par->ch_layout, 2);
+		// OpusHead (RFC 7845): version 1, 2 channels, no pre-skip (the stream is already running),
+		// 48 kHz, 0 dB gain, mapping family 0
+		static const uint8_t opus_head[19] = {
+			'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 2, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0 };
+		par->extradata = (uint8_t *)av_mallocz(sizeof(opus_head) + AV_INPUT_BUFFER_PADDING_SIZE);
+		if(par->extradata)
+		{
+			memcpy(par->extradata, opus_head, sizeof(opus_head));
+			par->extradata_size = sizeof(opus_head);
+		}
+		audio_stream->time_base = AVRational{ 1, 90000 };
+	}
+
 	AVDictionary *opts = nullptr;
 	bool is_srt = config.url.rfind("srt://", 0) == 0;
 	if(is_srt && config.maxbw_mbps > 0 && config.url.find("maxbw=") == std::string::npos)
@@ -431,7 +500,9 @@ bool StreamRelay::OpenOutput()
 	header_written = false;
 	first_frame_us = -1;
 	last_pts = -1;
-	CHIAKI_LOGI(log, "Relay: connected to %s", config.url.c_str());
+	audio_next_pts = -1;
+	audio_last_pts = -1;
+	CHIAKI_LOGI(log, "Relay: connected to %s%s", config.url.c_str(), config.audio ? " (video + audio)" : " (video only)");
 	return true;
 }
 
@@ -446,6 +517,7 @@ void StreamRelay::CloseOutput()
 	avformat_free_context(fmt);
 	fmt = nullptr;
 	video_stream = nullptr;
+	audio_stream = nullptr;
 	header_written = false;
 }
 
@@ -486,6 +558,51 @@ bool StreamRelay::WriteFrame(const Frame &frame)
 	pkt->duration = av_rescale_q(90000 / fps, AVRational{ 1, 90000 }, video_stream->time_base);
 	if(frame.keyframe)
 		pkt->flags |= AV_PKT_FLAG_KEY;
+	int err = av_write_frame(fmt, pkt);
+	av_packet_free(&pkt);
+	if(err < 0)
+	{
+		CHIAKI_LOGW(log, "Relay: connection lost: %s (reconnecting)", AvErr(err).c_str());
+		return false;
+	}
+	return true;
+}
+
+bool StreamRelay::WriteAudio(const Frame &frame)
+{
+	if(!header_written || !audio_stream)
+		return true; // the stream starts with a video keyframe; earlier audio is skipped
+
+	// Same clock as video. chiaki's jitter buffer holds audio ~30 ms before handing it over,
+	// so stamp it that much earlier to line it up with the picture.
+	int64_t arrival = (frame.time_us - first_frame_us - (int64_t)config.audio_offset_ms * 1000) * 90000 / US;
+	if(arrival < 0)
+		return true;
+	unsigned int rate = audio_rate.load();
+	int64_t duration = (int64_t)audio_frame_size.load() * 90000 / (rate ? rate : 48000);
+
+	// Audio needs evenly spaced timestamps: count packets, and only snap back to the clock
+	// when it drifted more than 80 ms (lost packets, a stall)
+	int64_t pts = audio_next_pts;
+	if(pts < 0 || llabs(arrival - pts) > 90000 * 80 / 1000)
+		pts = arrival;
+	if(pts <= audio_last_pts)
+		pts = audio_last_pts + 1;
+	audio_last_pts = pts;
+	audio_next_pts = pts + duration;
+
+	AVPacket *pkt = av_packet_alloc();
+	if(!pkt || av_new_packet(pkt, (int)frame.data.size()) < 0)
+	{
+		av_packet_free(&pkt);
+		return true;
+	}
+	memcpy(pkt->data, frame.data.data(), frame.data.size());
+	pkt->stream_index = audio_stream->index;
+	pkt->pts = av_rescale_q(pts, AVRational{ 1, 90000 }, audio_stream->time_base);
+	pkt->dts = pkt->pts;
+	pkt->duration = av_rescale_q(duration, AVRational{ 1, 90000 }, audio_stream->time_base);
+	pkt->flags |= AV_PKT_FLAG_KEY;
 	int err = av_write_frame(fmt, pkt);
 	av_packet_free(&pkt);
 	if(err < 0)
