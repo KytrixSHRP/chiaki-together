@@ -38,7 +38,9 @@
  * - All networking happens on a separate low priority worker thread.
  * - Keyframe requests go straight to the session (they never put the local decoder
  *   into "waiting for IDR"), are rate limited, and are held back while the player's
- *   own stream is losing frames.
+ *   own stream is losing frames. They are sent from Push(), i.e. from the network
+ *   thread while video is flowing: before the stream connection exists, sending one
+ *   would touch uninitialized state and crash.
  * - Repeated frame loss on the player's stream pauses the relay for a while.
  */
 class StreamRelay
@@ -108,6 +110,9 @@ class StreamRelay
 		bool pause_started = false;
 		bool want_idr = true;
 		std::atomic<bool> output_ready{false};
+		// Set by the worker, consumed by Push(): the keyframe request is sent from the
+		// network thread, the only place where the stream connection is known to be up
+		std::atomic<bool> idr_request_due{false};
 
 		// stats (written in Push under mutex, read by worker under mutex)
 		uint64_t stat_frames = 0;

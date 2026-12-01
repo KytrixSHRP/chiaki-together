@@ -191,6 +191,10 @@ void StreamRelay::Push(const uint8_t *buf, size_t buf_size, int32_t frames_lost)
 {
 	if(!buf || !buf_size)
 		return;
+	// Push() runs on the network thread while video flows, so the stream connection is up.
+	// That makes this the one safe place to send the keyframe request the worker asked for.
+	if(idr_request_due.exchange(false) && request_idr)
+		request_idr();
 	int64_t now = NowUs();
 	bool hevc = chiaki_codec_is_h265(codec);
 
@@ -377,8 +381,7 @@ bool StreamRelay::MaybeRequestIdr(int64_t now, int64_t host_loss_last)
 	idr_last_us = now;
 	idr_periodic_last_us = now;
 	CHIAKI_LOGI(log, "Relay: requesting a keyframe for spectators");
-	if(request_idr)
-		request_idr();
+	idr_request_due = true; // sent by Push() on the network thread
 	return true;
 }
 
