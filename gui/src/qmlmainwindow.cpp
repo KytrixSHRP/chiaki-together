@@ -173,6 +173,7 @@ public:
         packetLossRow = makeRow(tr("packet loss"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, packetLossValue);
         droppedFramesRow = makeRow(tr("dropped frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, droppedFramesValue);
         lostFramesRow = makeRow(tr("lost frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, lostFramesValue);
+        relayRow = makeRow(tr("spectators"), QColor(QStringLiteral("#ffcc80")), titleFont, valueFont, relayValue);
 
         outer->addWidget(panel, 0, Qt::AlignRight | Qt::AlignVCenter);
 
@@ -236,6 +237,7 @@ public:
             connect(current_session, &StreamSession::AveragePacketLossChanged, this, &StatsOverlayWidget::refresh);
             connect(current_session, &StreamSession::FramesLostChanged, this, &StatsOverlayWidget::refresh);
             connect(current_session, &StreamSession::ConnectedChanged, this, &StatsOverlayWidget::refresh);
+            connect(current_session, &StreamSession::RelayStateChanged, this, &StatsOverlayWidget::refresh);
         }
     }
 
@@ -272,6 +274,24 @@ public:
             lostFramesValue->setText(QString::number(session->GetFramesLost()));
         else
             lostFramesValue->clear();
+
+        // Spectator relay: only shown when it is in use
+        using RelayState = StreamSession::RelayState;
+        const RelayState relayState = hasSession ? static_cast<RelayState>(session->GetRelayState()) : RelayState::Off;
+        relayRow->setVisible(relayState != RelayState::Off);
+        QString relayText;
+        QString relayColor = QStringLiteral("#ffcc80");
+        switch (relayState) {
+        case RelayState::Off: break;
+        case RelayState::Connecting: relayText = tr("connecting"); break;
+        case RelayState::Connected: relayText = tr("sending"); relayColor = QStringLiteral("#a5d6a7"); break;
+        case RelayState::Reconnecting: relayText = tr("reconnecting"); break;
+        case RelayState::Paused: relayText = tr("paused"); break;
+        case RelayState::StatsOnly: relayText = tr("stats only"); break;
+        case RelayState::InvalidSettings: relayText = tr("check settings"); relayColor = QStringLiteral("#ef9a9a"); break;
+        }
+        relayValue->setText(relayText);
+        relayValue->setStyleSheet(QStringLiteral("color: %1;").arg(relayColor));
     }
 
 private:
@@ -284,12 +304,14 @@ private:
     QWidget *packetLossRow = nullptr;
     QWidget *droppedFramesRow = nullptr;
     QWidget *lostFramesRow = nullptr;
+    QWidget *relayRow = nullptr;
     QLabel *bitrateValue = nullptr;
     QLabel *queueDepthValue = nullptr;
     QLabel *pendingAgeValue = nullptr;
     QLabel *packetLossValue = nullptr;
     QLabel *droppedFramesValue = nullptr;
     QLabel *lostFramesValue = nullptr;
+    QLabel *relayValue = nullptr;
 };
 
 class DeferredPresentPacerThread final : public QThread

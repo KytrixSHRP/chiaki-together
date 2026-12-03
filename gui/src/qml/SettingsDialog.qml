@@ -1837,7 +1837,6 @@ DialogView {
                         }
 
                         C.CheckBox {
-                            lastInFocusChain: true
                             checked: Chiaki.settings.showStreamStats
                             onToggled: Chiaki.settings.showStreamStats = !Chiaki.settings.showStreamStats
                         }
@@ -1845,6 +1844,192 @@ DialogView {
                         Label {
                             Layout.alignment: Qt.AlignRight
                             text: qsTr("(Unchecked)")
+                        }
+
+                        // Spectator relay. Field rules match StreamRelay::ConfigFromUserSettings.
+                        Label {
+                            Layout.columnSpan: 3
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.topMargin: 20
+                            text: qsTr("Spectator Relay")
+                            font.bold: true
+                            font.pixelSize: 20
+                        }
+
+                        Label {
+                            Layout.columnSpan: 3
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.maximumWidth: 800
+                            wrapMode: Text.WordWrap
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("Sends the video and audio your console already sends you, unchanged, to a media server such as MediaMTX, so friends can watch. Changes apply from the next session.")
+                        }
+
+                        Label {
+                            Layout.columnSpan: 3
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.maximumWidth: 800
+                            wrapMode: Text.WordWrap
+                            horizontalAlignment: Text.AlignHCenter
+                            visible: Chiaki.settings.relayEnvOverride
+                            color: "#ffcc80"
+                            text: qsTr("CHIAKI_RELAY_URL or CHIAKI_RELAY_STATS is set in the environment: it is used instead of these settings.")
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("Send to Spectators")
+                        }
+
+                        C.CheckBox {
+                            checked: Chiaki.settings.relayEnabled
+                            onToggled: Chiaki.settings.relayEnabled = checked
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("(Unchecked)")
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("Server:")
+                        }
+
+                        C.TextField {
+                            id: relayServer
+                            Layout.preferredWidth: 400
+                            text: Chiaki.settings.relayServer
+                            placeholderText: "127.0.0.1:8890"
+                            Material.accent: validate() ? undefined : Material.Red
+                            onTextEdited: Chiaki.settings.relayServer = text
+                            function validate() {
+                                var t = text.trim().replace(/^srt:\/\//, "").replace(/\/+$/, "");
+                                return t.length > 0 && !/[\/?#&@ ]/.test(t);
+                            }
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: relayServer.validate() ? qsTr("(127.0.0.1:8890)") : qsTr("Use host:port, e.g. 127.0.0.1:8890")
+                            color: relayServer.validate() ? Material.foreground : "#ef9a9a"
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("Path:")
+                        }
+
+                        C.TextField {
+                            id: relayPath
+                            Layout.preferredWidth: 400
+                            text: Chiaki.settings.relayPath
+                            Material.accent: validate() ? undefined : Material.Red
+                            onTextEdited: Chiaki.settings.relayPath = text
+                            function validate() {
+                                var t = text.trim().replace(/^\/+/, "");
+                                return t.length > 0 && t.indexOf(":") < 0;
+                            }
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: relayPath.validate() ? qsTr("(jogo)") : qsTr("Required, without ':'")
+                            color: relayPath.validate() ? Material.foreground : "#ef9a9a"
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("User:")
+                        }
+
+                        C.TextField {
+                            id: relayUser
+                            Layout.preferredWidth: 400
+                            text: Chiaki.settings.relayUser
+                            Material.accent: validate() ? undefined : Material.Red
+                            onTextEdited: Chiaki.settings.relayUser = text
+                            function validate() { return text.indexOf(":") < 0; }
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: relayUser.validate() ? qsTr("(chiaki)") : qsTr("Cannot contain ':'")
+                            color: relayUser.validate() ? Material.foreground : "#ef9a9a"
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("Password:")
+                        }
+
+                        C.TextField {
+                            id: relayPassword
+                            Layout.preferredWidth: 400
+                            text: Chiaki.settings.relayPassword
+                            echoMode: TextInput.PasswordEchoOnEdit
+                            Material.accent: validate() ? undefined : Material.Red
+                            onTextEdited: Chiaki.settings.relayPassword = text
+                            function validate() { return text.indexOf(":") < 0; }
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: relayPassword.validate() ? qsTr("(empty)") : qsTr("Cannot contain ':'")
+                            color: relayPassword.validate() ? Material.foreground : "#ef9a9a"
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("Passphrase:")
+                        }
+
+                        C.TextField {
+                            id: relayPassphrase
+                            Layout.preferredWidth: 400
+                            text: Chiaki.settings.relayPassphrase
+                            echoMode: TextInput.PasswordEchoOnEdit
+                            Material.accent: validate() ? undefined : Material.Red
+                            onTextEdited: Chiaki.settings.relayPassphrase = text
+                            // SRT counts bytes (UTF-8): 0 = no encryption, otherwise 10 to 79
+                            function byteLength() {
+                                var n = 0;
+                                for (var i = 0; i < text.length; i++) {
+                                    var c = text.charCodeAt(i);
+                                    if (c < 0x80) n += 1;
+                                    else if (c < 0x800) n += 2;
+                                    else if (c >= 0xd800 && c <= 0xdbff) { n += 4; i++; }
+                                    else n += 3;
+                                }
+                                return n;
+                            }
+                            function validate() {
+                                var n = byteLength();
+                                return n == 0 || (n >= 10 && n <= 79);
+                            }
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: relayPassphrase.validate() ? qsTr("(10 to 79 characters, or empty)")
+                                                             : qsTr("Must have 10 to 79 characters (has %1)").arg(relayPassphrase.byteLength())
+                            color: relayPassphrase.validate() ? Material.foreground : "#ef9a9a"
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("Send Audio to Spectators")
+                        }
+
+                        C.CheckBox {
+                            lastInFocusChain: true
+                            checked: Chiaki.settings.relayAudio
+                            onToggled: Chiaki.settings.relayAudio = checked
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("(Checked)")
                         }
                     }
                 }

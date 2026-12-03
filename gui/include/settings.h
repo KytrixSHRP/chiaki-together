@@ -273,6 +273,22 @@ class Settings : public QObject
 		bool GetShowStreamStats() const            { return settings.value("settings/show_stream_stats", false).toBool(); }
 		void SetShowStreamStats(bool enabled)      { settings.setValue("settings/show_stream_stats", enabled); }
 
+		// Spectator relay: sends the console's video/audio, unchanged, to a media server (e.g. MediaMTX)
+		bool GetRelayEnabled() const              { return settings.value("settings/relay_enabled", false).toBool(); }
+		void SetRelayEnabled(bool enabled)        { settings.setValue("settings/relay_enabled", enabled); }
+		QString GetRelayServer() const            { return settings.value("settings/relay_server", "127.0.0.1:8890").toString(); }
+		void SetRelayServer(const QString &server) { settings.setValue("settings/relay_server", server); }
+		QString GetRelayPath() const              { return settings.value("settings/relay_path", "jogo").toString(); }
+		void SetRelayPath(const QString &path)    { settings.setValue("settings/relay_path", path); }
+		QString GetRelayUser() const              { return settings.value("settings/relay_user", "chiaki").toString(); }
+		void SetRelayUser(const QString &user)    { settings.setValue("settings/relay_user", user); }
+		QString GetRelayPassword() const          { return settings.value("settings/relay_password").toString(); }
+		void SetRelayPassword(const QString &password) { settings.setValue("settings/relay_password", password); }
+		QString GetRelayPassphrase() const        { return settings.value("settings/relay_passphrase").toString(); }
+		void SetRelayPassphrase(const QString &passphrase) { settings.setValue("settings/relay_passphrase", passphrase); }
+		bool GetRelayAudio() const                { return settings.value("settings/relay_audio", true).toBool(); }
+		void SetRelayAudio(bool enabled)          { settings.setValue("settings/relay_audio", enabled); }
+
 		bool GetStreamerMode() const		{ return settings.value("settings/streamer_mode", false).toBool(); }
 		void SetStreamerMode(bool enabled)	{ settings.setValue("settings/streamer_mode", enabled); }
 

@@ -138,11 +138,46 @@ bool StreamRelayIsParamSetsOnly(const uint8_t *buf, size_t size, bool hevc)
 	return param_sets && !slice;
 }
 
-bool StreamRelay::ConfigFromEnv(Config *config)
+std::string StreamRelayRedactUrl(const std::string &url)
 {
-	const char *url = std::getenv("CHIAKI_RELAY_URL");
-	config->url = url ? url : "";
-	config->stats_only = EnvInt("CHIAKI_RELAY_STATS", 0) != 0 && config->url.empty();
+	std::string out = url;
+	// passphrase=VALUE -> passphrase=***
+	size_t key = out.find("passphrase=");
+	if(key != std::string::npos)
+	{
+		size_t start = key + strlen("passphrase=");
+		size_t end = out.find('&', start);
+		out.replace(start, (end == std::string::npos ? out.size() : end) - start, "***");
+	}
+	// streamid=action:path:user:password -> streamid=action:path:user:***
+	key = out.find("streamid=");
+	if(key != std::string::npos)
+	{
+		size_t start = key + strlen("streamid=");
+		size_t end = out.find('&', start);
+		if(end == std::string::npos)
+			end = out.size();
+		size_t colon = start;
+		for(int i = 0; i < 3 && colon != std::string::npos; i++)
+		{
+			colon = out.find(':', colon);
+			if(colon != std::string::npos && colon < end)
+				colon++;
+			else
+				colon = std::string::npos;
+		}
+		if(colon != std::string::npos)
+			out.replace(colon, end - colon, "***");
+	}
+	return out;
+}
+
+namespace
+{
+
+/** The tuning knobs, from the environment, for both the settings and CHIAKI_RELAY_URL */
+void TuningFromEnv(StreamRelay::Config *config)
+{
 	config->idr_cooldown_s = EnvInt("CHIAKI_RELAY_IDR_COOLDOWN_S", 5);
 	if(config->idr_cooldown_s < MIN_IDR_COOLDOWN_S)
 		config->idr_cooldown_s = MIN_IDR_COOLDOWN_S;
@@ -153,20 +188,96 @@ bool StreamRelay::ConfigFromEnv(Config *config)
 	int queue = EnvInt("CHIAKI_RELAY_QUEUE", 120);
 	config->queue_frames = queue < 10 ? 10 : (size_t)queue;
 	config->maxbw_mbps = EnvInt("CHIAKI_RELAY_MAXBW_MBPS", 0);
-	config->audio = EnvInt("CHIAKI_RELAY_AUDIO", 1) != 0;
 	config->audio_offset_ms = EnvInt("CHIAKI_RELAY_AUDIO_OFFSET_MS", 30);
+}
+
+std::string Trim(const std::string &s)
+{
+	size_t start = s.find_first_not_of(" \t\r\n");
+	if(start == std::string::npos)
+		return "";
+	size_t end = s.find_last_not_of(" \t\r\n");
+	return s.substr(start, end - start + 1);
+}
+
+} // namespace
+
+bool StreamRelay::ConfigFromEnv(Config *config)
+{
+	const char *url = std::getenv("CHIAKI_RELAY_URL");
+	config->url = url ? url : "";
+	config->streamid.clear();
+	config->passphrase.clear();
+	config->log_destination = StreamRelayRedactUrl(config->url);
+	config->stats_only = EnvInt("CHIAKI_RELAY_STATS", 0) != 0 && config->url.empty();
+	TuningFromEnv(config);
+	config->audio = EnvInt("CHIAKI_RELAY_AUDIO", 1) != 0;
 	return !config->url.empty() || config->stats_only;
 }
 
+bool StreamRelay::ConfigFromUserSettings(const UserSettings &settings, Config *config, std::string *error)
+{
+	auto fail = [error](const std::string &reason) {
+		if(error)
+			*error = reason;
+		return false;
+	};
+
+	std::string server = Trim(settings.server);
+	if(server.rfind("srt://", 0) == 0)
+		server = server.substr(strlen("srt://"));
+	while(!server.empty() && server.back() == '/')
+		server.pop_back();
+	if(server.empty())
+		return fail("the server is empty");
+	if(server.find_first_of("/?#&@ ") != std::string::npos)
+		return fail("the server must look like 127.0.0.1:8890");
+	if(server.find(':') == std::string::npos)
+		server += ":8890";
+
+	std::string path = Trim(settings.path);
+	while(!path.empty() && path.front() == '/')
+		path.erase(path.begin());
+	if(path.empty())
+		return fail("the path is empty");
+	// MediaMTX splits the SRT stream id on ':' (publish:path:user:password)
+	if(path.find(':') != std::string::npos)
+		return fail("the path cannot contain ':'");
+	std::string user = Trim(settings.user);
+	if(user.find(':') != std::string::npos)
+		return fail("the user cannot contain ':'");
+	if(settings.password.find(':') != std::string::npos)
+		return fail("the password cannot contain ':'");
+
+	// SRT only accepts passphrases of 10 to 79 characters; anything else fails before connecting
+	size_t passphrase_len = settings.passphrase.size();
+	if(passphrase_len && (passphrase_len < 10 || passphrase_len > 79))
+		return fail("the passphrase must have 10 to 79 characters (it has " + std::to_string(passphrase_len) + ")");
+
+	config->url = "srt://" + server;
+	config->streamid = "publish:" + path;
+	if(!user.empty() || !settings.password.empty())
+		config->streamid += ":" + user + ":" + settings.password;
+	config->passphrase = settings.passphrase;
+	config->log_destination = config->url + " (path " + path + (user.empty() ? "" : ", user " + user)
+		+ (config->passphrase.empty() ? ", no passphrase" : "") + ")";
+	config->stats_only = false;
+	TuningFromEnv(config);
+	config->audio = settings.audio;
+	return true;
+}
+
 StreamRelay::StreamRelay(const Config &config, ChiakiCodec codec, unsigned int fps, ChiakiLog *log,
-		std::function<void()> request_idr)
-	: config(config), codec(codec), fps(fps ? fps : 60), log(log), request_idr(std::move(request_idr))
+		std::function<void()> request_idr, std::function<void(Status)> on_status)
+	: config(config), codec(codec), fps(fps ? fps : 60), log(log), request_idr(std::move(request_idr)),
+	on_status(std::move(on_status))
 {
 	if(this->config.stats_only)
 		CHIAKI_LOGI(log, "Relay: stats only, counting keyframes, nothing is sent");
 	else
-		CHIAKI_LOGI(log, "Relay: on, destination %s, keyframe cooldown %d s, periodic keyframe %d s, request port %d",
-				this->config.url.c_str(), this->config.idr_cooldown_s, this->config.idr_interval_s, this->config.idr_port);
+		CHIAKI_LOGI(log, "Relay: on, destination %s, %s, keyframe cooldown %d s, periodic keyframe %d s, request port %d",
+				this->config.log_destination.c_str(), this->config.audio ? "video + audio" : "video only",
+				this->config.idr_cooldown_s, this->config.idr_interval_s, this->config.idr_port);
 	worker = std::thread(&StreamRelay::WorkerLoop, this);
 }
 
@@ -324,6 +435,8 @@ void StreamRelay::WorkerLoop()
 	OpenIdrSocket();
 	stats_last_us = NowUs();
 	bool pending_idr = false;
+	// Before the first (possibly slow) connection attempt, so the stats show it right away
+	ReportStatus(config.stats_only ? Status::StatsOnly : Status::Connecting);
 
 	while(true)
 	{
@@ -331,6 +444,7 @@ void StreamRelay::WorkerLoop()
 		bool have_frame = false;
 		std::vector<uint8_t> ps;
 		int64_t host_loss_last = 0;
+		int64_t paused_until = 0;
 		bool paused_now = false;
 		{
 			std::unique_lock<std::mutex> lock(mutex);
@@ -351,6 +465,7 @@ void StreamRelay::WorkerLoop()
 			host_loss_last = host_loss_last_us;
 			paused_now = pause_started;
 			pause_started = false;
+			paused_until = paused_until_us;
 		}
 
 		int64_t now = NowUs();
@@ -360,7 +475,10 @@ void StreamRelay::WorkerLoop()
 
 		LogStats(now);
 		if(config.stats_only)
+		{
+			ReportStatus(Status::StatsOnly);
 			continue;
+		}
 
 		if(PollIdrSocket())
 			pending_idr = true;
@@ -378,7 +496,10 @@ void StreamRelay::WorkerLoop()
 				output_ready = true;
 			}
 			else
+			{
+				connect_failed = true;
 				reconnect_at_us = now + RECONNECT_DELAY_US;
+			}
 		}
 
 		if(fmt && header_written && config.idr_interval_s > 0
@@ -398,6 +519,7 @@ void StreamRelay::WorkerLoop()
 				frame.data.insert(frame.data.begin(), ps.begin(), ps.end());
 			if(!(frame.audio ? WriteAudio(frame) : WriteFrame(frame)))
 			{
+				connect_failed = true;
 				CloseOutput();
 				output_ready = false;
 				reconnect_at_us = now + RECONNECT_DELAY_US;
@@ -407,11 +529,28 @@ void StreamRelay::WorkerLoop()
 				resync = true;
 			}
 		}
+
+		if(!fmt)
+			ReportStatus(connect_failed ? Status::Reconnecting : Status::Connecting);
+		else if(now < paused_until)
+			ReportStatus(Status::Paused);
+		else
+			ReportStatus(Status::Connected);
 	}
 
 	output_ready = false;
 	CloseOutput();
 	CloseIdrSocket();
+}
+
+void StreamRelay::ReportStatus(Status status)
+{
+	if(status_reported && status == last_status)
+		return;
+	status_reported = true;
+	last_status = status;
+	if(on_status)
+		on_status(status);
 }
 
 bool StreamRelay::MaybeRequestIdr(int64_t now, int64_t host_loss_last)
@@ -482,6 +621,14 @@ bool StreamRelay::OpenOutput()
 
 	AVDictionary *opts = nullptr;
 	bool is_srt = config.url.rfind("srt://", 0) == 0;
+	if(is_srt && !config.streamid.empty())
+	{
+		// From the settings: options go to libsrt directly instead of through the URL
+		av_dict_set(&opts, "streamid", config.streamid.c_str(), 0);
+		av_dict_set_int(&opts, "pkt_size", 1316, 0);
+	}
+	if(is_srt && !config.passphrase.empty())
+		av_dict_set(&opts, "passphrase", config.passphrase.c_str(), 0);
 	if(is_srt && config.maxbw_mbps > 0 && config.url.find("maxbw=") == std::string::npos)
 	{
 		// libsrt takes bytes per second
@@ -493,7 +640,7 @@ bool StreamRelay::OpenOutput()
 	if(err < 0)
 	{
 		CHIAKI_LOGW(log, "Relay: cannot connect to %s: %s (retrying in %d s)",
-				config.url.c_str(), AvErr(err).c_str(), (int)(RECONNECT_DELAY_US / US));
+				config.log_destination.c_str(), AvErr(err).c_str(), (int)(RECONNECT_DELAY_US / US));
 		CloseOutput();
 		return false;
 	}
@@ -502,7 +649,7 @@ bool StreamRelay::OpenOutput()
 	last_pts = -1;
 	audio_next_pts = -1;
 	audio_last_pts = -1;
-	CHIAKI_LOGI(log, "Relay: connected to %s%s", config.url.c_str(), config.audio ? " (video + audio)" : " (video only)");
+	CHIAKI_LOGI(log, "Relay: connected to %s%s", config.log_destination.c_str(), config.audio ? " (video + audio)" : " (video only)");
 	return true;
 }
 

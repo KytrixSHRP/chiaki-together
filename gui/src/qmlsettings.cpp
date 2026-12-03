@@ -111,6 +111,89 @@ void QmlSettings::setShowStreamStats(bool enabled)
     emit showStreamStatsChanged();
 }
 
+bool QmlSettings::relayEnabled() const
+{
+    return settings->GetRelayEnabled();
+}
+
+void QmlSettings::setRelayEnabled(bool enabled)
+{
+    settings->SetRelayEnabled(enabled);
+    emit relayEnabledChanged();
+}
+
+QString QmlSettings::relayServer() const
+{
+    return settings->GetRelayServer();
+}
+
+void QmlSettings::setRelayServer(const QString &server)
+{
+    settings->SetRelayServer(server);
+    emit relayServerChanged();
+}
+
+QString QmlSettings::relayPath() const
+{
+    return settings->GetRelayPath();
+}
+
+void QmlSettings::setRelayPath(const QString &path)
+{
+    settings->SetRelayPath(path);
+    emit relayPathChanged();
+}
+
+QString QmlSettings::relayUser() const
+{
+    return settings->GetRelayUser();
+}
+
+void QmlSettings::setRelayUser(const QString &user)
+{
+    settings->SetRelayUser(user);
+    emit relayUserChanged();
+}
+
+QString QmlSettings::relayPassword() const
+{
+    return settings->GetRelayPassword();
+}
+
+void QmlSettings::setRelayPassword(const QString &password)
+{
+    settings->SetRelayPassword(password);
+    emit relayPasswordChanged();
+}
+
+QString QmlSettings::relayPassphrase() const
+{
+    return settings->GetRelayPassphrase();
+}
+
+void QmlSettings::setRelayPassphrase(const QString &passphrase)
+{
+    settings->SetRelayPassphrase(passphrase);
+    emit relayPassphraseChanged();
+}
+
+bool QmlSettings::relayAudio() const
+{
+    return settings->GetRelayAudio();
+}
+
+void QmlSettings::setRelayAudio(bool enabled)
+{
+    settings->SetRelayAudio(enabled);
+    emit relayAudioChanged();
+}
+
+bool QmlSettings::relayEnvOverride() const
+{
+    return !qEnvironmentVariable("CHIAKI_RELAY_URL").isEmpty()
+        || qEnvironmentVariableIntValue("CHIAKI_RELAY_STATS") != 0;
+}
+
 bool QmlSettings::streamerMode() const
 {
     return settings->GetStreamerMode();
@@ -1898,6 +1981,13 @@ void QmlSettings::refreshAllKeys()
     emit allowJoystickBackgroundEventsChanged();
     emit startMicUnmutedChanged();
     emit showStreamStatsChanged();
+    emit relayEnabledChanged();
+    emit relayServerChanged();
+    emit relayPathChanged();
+    emit relayUserChanged();
+    emit relayPasswordChanged();
+    emit relayPassphraseChanged();
+    emit relayAudioChanged();
     emit streamerModeChanged();
 #ifdef CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
     emit verticalDeckChanged();

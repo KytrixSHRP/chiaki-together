@@ -121,6 +121,14 @@ class SdeckHapticsWorker;
 		QString duid;
 		QString psn_token;
 		QString psn_account_id;
+		// Spectator relay, from the settings (CHIAKI_RELAY_URL in the environment takes priority)
+		bool relay_enabled = false;
+		QString relay_server;
+		QString relay_path;
+		QString relay_user;
+		QString relay_password;
+		QString relay_passphrase;
+		bool relay_audio = true;
 		uint16_t dpad_touch_increment;
 		uint dpad_touch_shortcut1;
 		uint dpad_touch_shortcut2;
@@ -155,6 +163,20 @@ class StreamSession : public QObject
 	friend class StreamSessionPrivate;
 
 	Q_OBJECT
+	public:
+		/** What the spectator relay is doing, for the stream stats */
+		enum class RelayState
+		{
+			Off,             // relay not in use (the default)
+			Connecting,
+			Connected,
+			Reconnecting,
+			Paused,          // the player's stream is losing frames, spectators wait
+			StatsOnly,       // CHIAKI_RELAY_STATS
+			InvalidSettings  // turned on in the settings, but a field is wrong; see the log
+		};
+		Q_ENUM(RelayState)
+
 	Q_PROPERTY(QString host READ GetHost CONSTANT)
 	Q_PROPERTY(bool connected READ GetConnected NOTIFY ConnectedChanged)
 	Q_PROPERTY(double measuredBitrate READ GetMeasuredBitrate NOTIFY MeasuredBitrateChanged)
@@ -162,6 +184,7 @@ class StreamSession : public QObject
 	Q_PROPERTY(bool muted READ GetMuted WRITE SetMuted NOTIFY MutedChanged)
 	Q_PROPERTY(bool cantDisplay READ GetCantDisplay NOTIFY CantDisplayChanged)
 	Q_PROPERTY(int framesLost READ GetFramesLost NOTIFY FramesLostChanged)
+	Q_PROPERTY(int relayState READ GetRelayState NOTIFY RelayStateChanged)
 
 	private:
 		SessionLog log;
@@ -250,6 +273,8 @@ class StreamSession : public QObject
 		// unique_ptr: if the constructor throws later, the relay's worker is still stopped
 		std::unique_ptr<StreamRelay> relay;
 		ChiakiAudioSink relay_audio_inner = {};
+		RelayState relay_state = RelayState::Off;
+		void SetRelayState(RelayState state);
 		void TriggerFfmpegFrameAvailable();
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 		ChiakiPiDecoder *pi_decoder;
@@ -358,6 +383,7 @@ class StreamSession : public QObject
 		double GetAveragePacketLoss()	{ return average_packet_loss; }
 		quint64 DecoderFlushGeneration() const { return decoder_flush_generation.loadRelaxed(); }
 		int GetFramesLost()		{ return frames_lost; }
+		int GetRelayState() const	{ return static_cast<int>(relay_state); }
 		bool GetMuted()	{ return muted; }
 		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }
@@ -402,6 +428,7 @@ class StreamSession : public QObject
 		void MeasuredBitrateChanged();
 		void AveragePacketLossChanged();
 		void FramesLostChanged();
+		void RelayStateChanged();
 		void MutedChanged();
 		void CantDisplayChanged(bool cant_display);
 		void FecFailure();
