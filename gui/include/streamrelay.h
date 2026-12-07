@@ -20,9 +20,10 @@
  * Spectator relay: forwards the video the PS5 already encoded, without re-encoding,
  * to a media server (e.g. MediaMTX) over SRT/MPEG-TS, so friends can watch.
  *
- * Off by default. Configured with environment variables while this is a prototype:
+ * Off by default. Turned on in the settings (server, path, user, password, passphrase, audio),
+ * or with environment variables, which take priority over the settings:
  *   CHIAKI_RELAY_URL              destination, e.g. srt://127.0.0.1:8890?streamid=publish:jogo
- *                                 (unset = relay off)
+ *                                 (unset = use the settings)
  *   CHIAKI_RELAY_STATS=1          only count keyframes and log them once a minute, send nothing
  *   CHIAKI_RELAY_IDR_COOLDOWN_S   minimum seconds between keyframe requests to the PS5 (default 5, minimum 2)
  *   CHIAKI_RELAY_IDR_INTERVAL_S   also request a keyframe every N seconds (default 0 = off)
@@ -31,9 +32,11 @@
  *   CHIAKI_RELAY_QUEUE            frames the relay may hold before dropping (default 120)
  *   CHIAKI_RELAY_MAXBW_MBPS       SRT send cap in Mbit/s, added to srt:// URLs that lack maxbw
  *                                 (default 0 = no cap; useful when pushing to a remote VPS)
- *   CHIAKI_RELAY_AUDIO=0          send video only (default 1: the PS5's Opus audio goes along)
+ *   CHIAKI_RELAY_AUDIO=0          send video only (default 1: the PS5's Opus audio goes along);
+ *                                 with the settings, their "send audio" switch decides instead
  *   CHIAKI_RELAY_AUDIO_OFFSET_MS  how much earlier audio is stamped than it reaches the relay,
  *                                 to undo chiaki's audio jitter buffer (default 30)
+ * The tuning variables (keyframes, queue, bandwidth, audio offset) apply in both cases.
  *
  * The one rule: the player's own stream comes first.
  * - Push() runs on the network thread and only copies the frame into a bounded queue.
@@ -49,9 +52,34 @@
 class StreamRelay
 {
 	public:
+		/** What the player sees and changes in the settings */
+		struct UserSettings
+		{
+			std::string server; // host:port, port 8890 if left out
+			std::string path;
+			std::string user;
+			std::string password;
+			std::string passphrase; // empty = no encryption, else 10 to 79 characters
+			bool audio = true;
+		};
+
+		enum class Status
+		{
+			Connecting,   // first connection attempt
+			Connected,    // the media server accepted the stream
+			Reconnecting, // could not connect, or the connection dropped; retrying
+			Paused,       // the player's own stream is losing frames, spectators wait
+			StatsOnly     // CHIAKI_RELAY_STATS: counting only, nothing is sent
+		};
+
 		struct Config
 		{
 			std::string url;
+			// SRT options passed apart from the URL, so they never need escaping and never show in logs
+			std::string streamid;
+			std::string passphrase;
+			// Shown in logs instead of the URL: never contains passwords
+			std::string log_destination;
 			bool stats_only = false;
 			int idr_cooldown_s = 5;
 			int idr_interval_s = 0;
@@ -65,8 +93,18 @@ class StreamRelay
 		/** Reads the environment. Returns false if the relay should stay off. */
 		static bool ConfigFromEnv(Config *config);
 
+		/**
+		 * Builds the configuration from the settings (tuning still comes from the environment).
+		 * Returns false and fills *error with a readable reason if a field is invalid.
+		 */
+		static bool ConfigFromUserSettings(const UserSettings &settings, Config *config, std::string *error);
+
+		/**
+		 * on_status is called from the relay's worker thread whenever the status changes;
+		 * it must not block.
+		 */
 		StreamRelay(const Config &config, ChiakiCodec codec, unsigned int fps, ChiakiLog *log,
-				std::function<void()> request_idr);
+				std::function<void()> request_idr, std::function<void(Status)> on_status = {});
 		~StreamRelay();
 
 		StreamRelay(const StreamRelay &) = delete;
@@ -103,12 +141,14 @@ class StreamRelay
 		void OpenIdrSocket();
 		void CloseIdrSocket();
 		void LogStats(int64_t now_us);
+		void ReportStatus(Status status);
 
 		Config config;
 		ChiakiCodec codec;
 		unsigned int fps;
 		ChiakiLog *log;
 		std::function<void()> request_idr;
+		std::function<void(Status)> on_status;
 
 		// shared between Push() and the worker, guarded by mutex (held only for O(1) queue ops)
 		std::mutex mutex;
@@ -154,11 +194,16 @@ class StreamRelay
 		uint64_t stats_last_keyframes = 0;
 		uint64_t stats_last_dropped = 0;
 		intptr_t idr_socket = -1;
+		bool connect_failed = false;
+		bool status_reported = false;
+		Status last_status = Status::Connecting;
 };
 
 /** Exposed for tests: true if the Annex-B buffer contains a keyframe (IDR/IRAP) slice. */
 bool StreamRelayIsKeyframe(const uint8_t *buf, size_t size, bool hevc);
 /** Exposed for tests: true if the buffer has parameter sets but no picture data. */
 bool StreamRelayIsParamSetsOnly(const uint8_t *buf, size_t size, bool hevc);
+/** Exposed for tests: the URL with the passphrase and the streamid password replaced by "***". */
+std::string StreamRelayRedactUrl(const std::string &url);
 
 #endif // CHIAKI_STREAMRELAY_H

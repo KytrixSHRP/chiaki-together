@@ -31,6 +31,15 @@ class QmlSettings : public QObject
     Q_PROPERTY(int echoSuppressLevel READ echoSuppressLevel WRITE setEchoSuppressLevel NOTIFY echoSuppressLevelChanged)
 #endif
     Q_PROPERTY(bool showStreamStats READ showStreamStats WRITE setShowStreamStats NOTIFY showStreamStatsChanged)
+    Q_PROPERTY(bool relayEnabled READ relayEnabled WRITE setRelayEnabled NOTIFY relayEnabledChanged)
+    Q_PROPERTY(QString relayServer READ relayServer WRITE setRelayServer NOTIFY relayServerChanged)
+    Q_PROPERTY(QString relayPath READ relayPath WRITE setRelayPath NOTIFY relayPathChanged)
+    Q_PROPERTY(QString relayUser READ relayUser WRITE setRelayUser NOTIFY relayUserChanged)
+    Q_PROPERTY(QString relayPassword READ relayPassword WRITE setRelayPassword NOTIFY relayPasswordChanged)
+    Q_PROPERTY(QString relayPassphrase READ relayPassphrase WRITE setRelayPassphrase NOTIFY relayPassphraseChanged)
+    Q_PROPERTY(bool relayAudio READ relayAudio WRITE setRelayAudio NOTIFY relayAudioChanged)
+    // True when CHIAKI_RELAY_URL / CHIAKI_RELAY_STATS are set: they take priority over the settings above
+    Q_PROPERTY(bool relayEnvOverride READ relayEnvOverride CONSTANT)
     Q_PROPERTY(bool streamerMode READ streamerMode WRITE setStreamerMode NOTIFY streamerModeChanged)
     Q_PROPERTY(float hapticOverride READ hapticOverride WRITE setHapticOverride NOTIFY hapticOverrideChanged)
     Q_PROPERTY(int displayTargetContrast READ displayTargetContrast WRITE setDisplayTargetContrast NOTIFY displayTargetContrastChanged)
@@ -179,6 +188,22 @@ public:
 
     bool showStreamStats() const;
     void setShowStreamStats(bool enabled);
+
+    bool relayEnabled() const;
+    void setRelayEnabled(bool enabled);
+    QString relayServer() const;
+    void setRelayServer(const QString &server);
+    QString relayPath() const;
+    void setRelayPath(const QString &path);
+    QString relayUser() const;
+    void setRelayUser(const QString &user);
+    QString relayPassword() const;
+    void setRelayPassword(const QString &password);
+    QString relayPassphrase() const;
+    void setRelayPassphrase(const QString &passphrase);
+    bool relayAudio() const;
+    void setRelayAudio(bool enabled);
+    bool relayEnvOverride() const;
 
     bool streamerMode() const;
     void setStreamerMode(bool enabled);
@@ -641,6 +666,13 @@ signals:
     void hapticOverrideChanged();
     void audioVideoDisabledChanged();
     void showStreamStatsChanged();
+    void relayEnabledChanged();
+    void relayServerChanged();
+    void relayPathChanged();
+    void relayUserChanged();
+    void relayPasswordChanged();
+    void relayPassphraseChanged();
+    void relayAudioChanged();
     void streamerModeChanged();
     void fpsLocalPS4Changed();
     void fpsRemotePS4Changed();

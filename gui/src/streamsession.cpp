@@ -284,6 +284,13 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	log_sanitize = settings->GetLogSanitize();
 	audio_volume = settings->GetAudioVolume();
 	log_file = CreateLogFilename();
+	relay_enabled = settings->GetRelayEnabled();
+	relay_server = settings->GetRelayServer();
+	relay_path = settings->GetRelayPath();
+	relay_user = settings->GetRelayUser();
+	relay_password = settings->GetRelayPassword();
+	relay_passphrase = settings->GetRelayPassphrase();
+	relay_audio = settings->GetRelayAudio();
 	// local connection
 	if(duid.isEmpty() && isLocalAddress(host))
 		video_profile = chiaki_target_is_ps5(target) ? settings->GetVideoProfileLocalPS5(): settings->GetVideoProfileLocalPS4();
@@ -558,16 +565,58 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	display_sink.user = this;
 	display_sink.cantdisplay_cb = CantDisplayCb;
 	chiaki_session_ctrl_set_display_sink(&session, &display_sink);
+	// Spectator relay: off unless turned on in the settings, or with CHIAKI_RELAY_URL / CHIAKI_RELAY_STATS
+	// (the environment takes priority, so the old way of turning it on keeps working)
 	StreamRelay::Config relay_config;
-	if(ffmpeg_decoder && StreamRelay::ConfigFromEnv(&relay_config))
+	bool relay_on = false;
+	if(ffmpeg_decoder)
 	{
-		// Spectator relay (off unless CHIAKI_RELAY_URL or CHIAKI_RELAY_STATS is set).
+		if(StreamRelay::ConfigFromEnv(&relay_config))
+		{
+			relay_on = true;
+			if(connect_info.relay_enabled)
+				CHIAKI_LOGI(GetChiakiLog(), "Relay: CHIAKI_RELAY_URL/CHIAKI_RELAY_STATS is set, using it instead of the settings");
+		}
+		else if(connect_info.relay_enabled)
+		{
+			StreamRelay::UserSettings relay_settings;
+			relay_settings.server = connect_info.relay_server.toStdString();
+			relay_settings.path = connect_info.relay_path.toStdString();
+			relay_settings.user = connect_info.relay_user.toStdString();
+			relay_settings.password = connect_info.relay_password.toStdString();
+			relay_settings.passphrase = connect_info.relay_passphrase.toStdString();
+			relay_settings.audio = connect_info.relay_audio;
+			std::string relay_error;
+			relay_on = StreamRelay::ConfigFromUserSettings(relay_settings, &relay_config, &relay_error);
+			if(!relay_on)
+			{
+				CHIAKI_LOGE(GetChiakiLog(), "Relay: not started, %s (Settings > Audio/Wifi > Spectator relay)",
+						relay_error.c_str());
+				relay_state = RelayState::InvalidSettings;
+			}
+		}
+	}
+	if(relay_on)
+	{
 		// Request the keyframe directly: RequestIDR() would also make the local decoder
 		// wait for it, which would freeze the player's picture.
+		// Status changes come from the relay's worker thread; hand them to this object's thread.
 		relay = std::make_unique<StreamRelay>(relay_config,
 				chiaki_target_is_ps5(connect_info.target) ? chiaki_connect_info.video_profile.codec : CHIAKI_CODEC_H264,
 				chiaki_connect_info.video_profile.max_fps, GetChiakiLog(),
-				[this]() { chiaki_session_request_idr(&session); });
+				[this]() { chiaki_session_request_idr(&session); },
+				[this](StreamRelay::Status status) {
+					RelayState state = RelayState::Connecting;
+					switch(status)
+					{
+						case StreamRelay::Status::Connecting: state = RelayState::Connecting; break;
+						case StreamRelay::Status::Connected: state = RelayState::Connected; break;
+						case StreamRelay::Status::Reconnecting: state = RelayState::Reconnecting; break;
+						case StreamRelay::Status::Paused: state = RelayState::Paused; break;
+						case StreamRelay::Status::StatsOnly: state = RelayState::StatsOnly; break;
+					}
+					QMetaObject::invokeMethod(this, [this, state]() { SetRelayState(state); }, Qt::QueuedConnection);
+				});
 	}
 	chiaki_opus_decoder_set_cb(&opus_decoder, AudioSettingsCb, AudioFrameCb, this);
 	ChiakiAudioSink audio_sink;
@@ -734,6 +783,14 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	});
 
 	StartAudioOutDrainThread();
+}
+
+void StreamSession::SetRelayState(RelayState state)
+{
+	if(state == relay_state)
+		return;
+	relay_state = state;
+	emit RelayStateChanged();
 }
 
 StreamSession::~StreamSession()
